@@ -1,0 +1,20 @@
+services:
+  bot:
+    build: .
+    image: bot-trading-news:latest
+    container_name: bot-trading-news
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_PATH: /app/data/bot.sqlite
+    volumes:
+      - bot-data:/app/data
+    # Le bot n'expose aucun port : il ne fait que des connexions sortantes (Discord + flux).
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  bot-data:
