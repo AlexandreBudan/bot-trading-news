@@ -44,7 +44,13 @@ export const mpCommand: SlashCommand = {
       return;
     }
     if (subcommand === "activer") {
-      subscriptions.updateSettings(personal, { dmEnabled: true });
+      // Repart de zéro : ni pause résiduelle, ni rattrapage des news parues pendant la désactivation.
+      subscriptions.updateSettings(personal, {
+        dmEnabled: true,
+        pausedUntil: 0,
+        lastPrioritySentAt: null,
+        lastGeneralSentAt: null,
+      });
       await interaction.editReply("✅ MP activés : je viens de t'envoyer un message de bienvenue.");
       return;
     }

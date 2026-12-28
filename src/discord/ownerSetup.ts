@@ -40,7 +40,7 @@ export async function setupOwnerDm(
           instruments.length
             ? `⭐ Instruments prioritaires : ${instruments.map(instrumentLabel).join(", ")}`
             : "Aucun instrument prioritaire : ajoute-en avec `/indices ajouter`.",
-          "Réglages : `/config voir` · Stop : `/mp desactiver`.",
+          "Réglages : `/config voir` · Pause : `/pause` puis `/reprendre`.",
         ].join("\n"),
       );
     const result = await sendDm(client, owner.id, { embeds: [welcome] });

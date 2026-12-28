@@ -25,6 +25,9 @@ export function parseScopeKey(key: string): Scope | undefined {
 export const GENERAL_MODES = ["off", "marche", "tout"] as const;
 export type GeneralMode = (typeof GENERAL_MODES)[number];
 
+/** Pause sans date de fin : plus grande date représentable en JavaScript. */
+export const PAUSE_INDEFINITE = 8_640_000_000_000_000;
+
 export interface SubscriptionSettings {
   readonly scope: Scope;
   /** Mode serveur uniquement. */
@@ -36,6 +39,11 @@ export interface SubscriptionSettings {
   readonly alertRoleId: string | null;
   /** Mode MP uniquement : l'utilisateur reçoit les news en message privé. */
   readonly dmEnabled: boolean;
+  /** Fin de pause (ms). Reste en base une fois passée : les news antérieures ne sont pas rattrapées. */
+  readonly pausedUntil: number;
+  /** Dernier envoi (ms) : espace les envois et délimite les news en attente. null = aucun envoi encore. */
+  readonly lastPrioritySentAt: number | null;
+  readonly lastGeneralSentAt: number | null;
 }
 
 export type SettingsPatch = Partial<Omit<SubscriptionSettings, "scope">>;
@@ -47,6 +55,9 @@ const COLUMNS: Readonly<Record<keyof SettingsPatch, string>> = {
   generalMode: "general_mode",
   alertRoleId: "alert_role_id",
   dmEnabled: "dm_enabled",
+  pausedUntil: "paused_until",
+  lastPrioritySentAt: "last_priority_sent_at",
+  lastGeneralSentAt: "last_general_sent_at",
 };
 
 interface SettingsRow {
@@ -56,6 +67,9 @@ interface SettingsRow {
   general_mode: string;
   alert_role_id: string | null;
   dm_enabled: number;
+  paused_until: number;
+  last_priority_sent_at: number | null;
+  last_general_sent_at: number | null;
 }
 
 export class SubscriptionRepository {
@@ -141,6 +155,9 @@ function defaultSettings(scope: Scope): SubscriptionSettings {
     generalMode: "marche",
     alertRoleId: null,
     dmEnabled: false,
+    pausedUntil: 0,
+    lastPrioritySentAt: null,
+    lastGeneralSentAt: null,
   };
 }
 
@@ -152,7 +169,14 @@ function toSettings(scope: Scope, row: SettingsRow): SubscriptionSettings {
     generalMode: isGeneralMode(row.general_mode) ? row.general_mode : "marche",
     alertRoleId: row.alert_role_id,
     dmEnabled: row.dm_enabled === 1,
+    pausedUntil: row.paused_until,
+    lastPrioritySentAt: row.last_priority_sent_at,
+    lastGeneralSentAt: row.last_general_sent_at,
   };
+}
+
+export function isPaused(settings: Pick<SubscriptionSettings, "pausedUntil">, now = Date.now()): boolean {
+  return settings.pausedUntil > now;
 }
 
 export function isGeneralMode(value: string): value is GeneralMode {

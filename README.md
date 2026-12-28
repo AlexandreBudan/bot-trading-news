@@ -80,7 +80,7 @@ Tu dois voir dans les logs :
 
 ```
 INFO  Connecté à Discord {"user":"Trading News#1234", ...}
-INFO  Commandes enregistrées (globales) {"count":7}
+INFO  Commandes enregistrées (globales) {"count":9}
 INFO  Collecte des news démarrée {"intervalSeconds":120}
 INFO  Premier démarrage : historique enregistré sans diffusion {"items":…}
 ```
@@ -100,6 +100,20 @@ Variables de comportement (`.env`, toutes optionnelles) :
 | `DATABASE_PATH` | `data/bot.sqlite` | Fichier SQLite |
 | `TIMEZONE` | `Europe/Paris` | Fuseau des dates affichées (`/briefing`) |
 | `LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
+
+Variables de notification (`.env`, toutes optionnelles) :
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `NOTIFY_PRIORITY_INTERVAL_MINUTES` | `30` | Délai minimal entre deux envois prioritaires (`0` = chaque cycle) |
+| `NOTIFY_GENERAL_INTERVAL_MINUTES` | `120` | Délai minimal entre deux envois généraux |
+| `NOTIFY_MAX_PER_SEND` | `5` | News affichées par envoi (1 à 10), les plus récentes ; le reste est compté |
+| `NOTIFY_GENERAL_SILENT` | `true` | Infos générales sans son ni notification push |
+| `NOTIFY_QUIET_HOURS` | vide | Plage sans envoi, ex. `22:00-07:00` ; les news attendent la fin de la plage |
+| `EXCLUDED_TITLE_KEYWORDS` | voir `.env.example` | Titres ignorés (ni envoyés, ni dans `/news`) ; vide = aucun filtre |
+
+Une news qui arrive alors que le délai est déjà écoulé part au cycle suivant : le délai regroupe les rafales,
+il ne retarde pas une news isolée.
 
 ## 5. Configurer le bot depuis Discord
 
@@ -171,6 +185,8 @@ docker compose start bot
 
 | Commande | Effet |
 |---|---|
+| `/pause [heures]` | Coupe les MP, pour N heures ou jusqu'à `/reprendre` |
+| `/reprendre` | Remet les MP ; les news de la pause ne sont pas renvoyées |
 | `/mp activer` | Active l'envoi en MP (envoie un MP de test) |
 | `/mp desactiver` | Stoppe l'envoi en MP |
 | `/mp test` | Vérifie que Discord laisse le bot t'écrire |
@@ -231,7 +247,7 @@ Vérifie aussi *Paramètres utilisateur → Contenu et social* : les MP ne doive
 | `An invalid token was provided` | Token erroné ou régénéré → *Reset Token* et mets à jour `.env` |
 | Les commandes n'apparaissent pas | Attendre quelques minutes la 1re fois ; vérifier l'installation *User Install* (§2.4) ; redémarrer Discord |
 | Aucun MP alors que tout est configuré | Normal juste après le 1er démarrage (anti-flood) ; vérifier `/config voir` (MP activés ?) et `/statut` |
-| Trop de MP | `/config mode-general mode:off` (priorités seulement) ou retirer des instruments |
+| Trop de MP | `/pause`, augmenter `NOTIFY_*_INTERVAL_MINUTES` (§4), `/config mode-general mode:off` (priorités seulement) ou retirer des instruments |
 | Une source en ❌ dans `/statut` | Site bloqué ou indisponible depuis ta machine : `npm run sources:check` ; le bot réessaie seul |
 | Alpha Vantage « quota atteint » | Clé utilisée ailleurs (25/jour partagés) : la source reprend après la pause |
 | `tsx: command not found` / erreur esbuild | `npm install` (node_modules installé depuis une autre machine) |

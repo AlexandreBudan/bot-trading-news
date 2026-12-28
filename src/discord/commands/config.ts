@@ -1,7 +1,8 @@
 import { ChannelType, EmbedBuilder, MessageFlags, PermissionFlagsBits, type GuildBasedChannel } from "discord.js";
 import { instrumentLabel } from "../../config/instruments.js";
-import { GENERAL_MODES, isGeneralMode, type GeneralMode } from "../../storage/subscriptionRepository.js";
+import { GENERAL_MODES, isGeneralMode, isPaused, type GeneralMode, type SubscriptionSettings } from "../../storage/subscriptionRepository.js";
 import { baseCommand, ensureCanManage } from "./builder.js";
+import { pauseLabel } from "./pause.js";
 import type { SlashCommand } from "./types.js";
 
 const TEXT_CHANNEL_TYPES = [ChannelType.GuildText, ChannelType.GuildAnnouncement] as const;
@@ -106,7 +107,7 @@ export const configCommand: SlashCommand = {
         const embed = new EmbedBuilder().setTitle(scope.kind === "dm" ? "Ta configuration (MP)" : "Configuration du serveur");
 
         if (scope.kind === "dm") {
-          embed.addFields({ name: "Envoi en MP", value: settings.dmEnabled ? "✅ Activé" : "❌ Désactivé (`/mp activer`)" });
+          embed.addFields({ name: "Envoi en MP", value: dmStatus(settings) });
         } else {
           embed.addFields(
             {
@@ -131,6 +132,11 @@ export const configCommand: SlashCommand = {
     }
   },
 };
+
+function dmStatus(settings: SubscriptionSettings): string {
+  if (!settings.dmEnabled) return "❌ Désactivé (`/mp activer`)";
+  return isPaused(settings) ? `🔕 En pause ${pauseLabel(settings.pausedUntil)}` : "✅ Activé";
+}
 
 /** Prévient tout de suite si le bot ne pourra pas écrire dans le salon choisi. */
 function permissionWarning(channel: GuildBasedChannel, botUserId: string): string {

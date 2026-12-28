@@ -50,6 +50,11 @@ const MIGRATIONS: readonly string[] = [
   /* v2 : origine du biais (titre / API / aucun) */ `
     ALTER TABLE news_items ADD COLUMN bias_source TEXT NOT NULL DEFAULT 'title';
   `,
+  /* v3 : pause et espacement des envois (dates en ms ; NULL = aucun envoi encore) */ `
+    ALTER TABLE subscriptions ADD COLUMN paused_until INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE subscriptions ADD COLUMN last_priority_sent_at INTEGER;
+    ALTER TABLE subscriptions ADD COLUMN last_general_sent_at INTEGER;
+  `,
 ];
 
 /** Ouvre (et crée si besoin) la base, puis applique les migrations manquantes. */

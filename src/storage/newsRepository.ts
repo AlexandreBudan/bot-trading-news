@@ -84,6 +84,14 @@ export class NewsRepository {
     return rows.map(toNewsItem);
   }
 
+  /** News collectées dans l'intervalle ]after, until] (dates en ms) : la file d'attente d'un abonnement. */
+  findFetchedBetween(after: number, until: number): NewsItem[] {
+    const rows = this.db
+      .prepare("SELECT * FROM news_items WHERE fetched_at > ? AND fetched_at <= ? ORDER BY published_at")
+      .all(after, until) as unknown as NewsRow[];
+    return rows.map(toNewsItem);
+  }
+
   /** Supprime l'historique ancien pour garder une base légère. @returns nombre de lignes supprimées. */
   purgeOlderThan(date: Date): number {
     const result = this.db.prepare("DELETE FROM news_items WHERE published_at < ?").run(date.getTime());

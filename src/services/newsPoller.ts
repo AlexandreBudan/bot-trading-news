@@ -1,5 +1,6 @@
 import type { NewsItem, RawNewsItem } from "../domain/types.js";
 import { toNewsItem } from "../domain/newsFactory.js";
+import { buildTermsRegExp } from "../domain/text.js";
 import type { NewsSource } from "../sources/types.js";
 import type { AppStateRepository } from "../storage/appStateRepository.js";
 import type { NewsRepository } from "../storage/newsRepository.js";
@@ -12,7 +13,8 @@ const RETENTION_MS = 14 * 24 * 3_600_000;
 const FAILURE_LOG_EVERY = 10;
 
 export interface NewsSink {
-  dispatch(items: readonly NewsItem[]): Promise<void>;
+  /** Appelé à chaque cycle, même sans nouveauté : des news en attente peuvent être arrivées à échéance. */
+  dispatch(now: Date): Promise<void>;
 }
 
 /** Ce dont le poller a besoin pour connaître les sources du cycle (implémenté par SourceProvider). */
@@ -23,6 +25,8 @@ export interface SourceList {
 export interface NewsPollerOptions {
   readonly intervalMs: number;
   readonly maxAgeMs: number;
+  /** Titres contenant l'un de ces termes : ni enregistrés, ni envoyés. */
+  readonly excludedKeywords: readonly string[];
 }
 
 /**
@@ -34,6 +38,7 @@ export interface NewsPollerOptions {
 export class NewsPoller {
   private timer: NodeJS.Timeout | undefined;
   private running = false;
+  private readonly excludedRegex: RegExp | null;
 
   constructor(
     private readonly sources: SourceList,
@@ -43,7 +48,9 @@ export class NewsPoller {
     private readonly sink: NewsSink,
     private readonly logger: Logger,
     private readonly options: NewsPollerOptions,
-  ) {}
+  ) {
+    this.excludedRegex = buildTermsRegExp(options.excludedKeywords);
+  }
 
   start(): void {
     if (this.timer) return;
@@ -69,10 +76,11 @@ export class NewsPoller {
       const due = this.scheduler.due(this.sources.current(), now.getTime());
       const { items: rawItems, succeeded } = await this.collect(due, now.getTime());
 
-      // 2. Filtre d'âge + enrichissement + dédoublonnage persistant
+      // 2. Filtres (âge, mots exclus) + enrichissement + dédoublonnage persistant
       const oldestAllowed = now.getTime() - this.options.maxAgeMs;
       const fresh = rawItems
         .filter((raw) => raw.publishedAt.getTime() >= oldestAllowed && raw.publishedAt.getTime() <= now.getTime() + 3_600_000)
+        .filter((raw) => !this.excludedRegex?.test(raw.title))
         .map(toNewsItem)
         .filter((item) => this.newsRepo.insertIfNew(item, now))
         .sort((a, b) => a.publishedAt.getTime() - b.publishedAt.getTime());
@@ -86,10 +94,8 @@ export class NewsPoller {
         this.logger.info("Premier démarrage : historique enregistré sans diffusion", { items: fresh.length });
         return [];
       }
-      if (fresh.length > 0) {
-        this.logger.info("Nouvelles news", { count: fresh.length });
-        await this.sink.dispatch(fresh);
-      }
+      if (fresh.length > 0) this.logger.info("Nouvelles news", { count: fresh.length });
+      await this.sink.dispatch(now);
       return fresh;
     } catch (error) {
       this.logger.error("Échec du cycle de collecte", { error: errorMessage(error) });

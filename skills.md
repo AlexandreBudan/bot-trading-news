@@ -18,7 +18,7 @@
 SourceProvider ──► SourceScheduler.due ──► NewsPoller ──► toNewsItem (classify + hash) ──► NewsRepository.insertIfNew
  (RSS, Google News,   (cadence/quota,        (cycle N s)                                          │ (nouvelles uniquement)
   4 API)               backoff)                                                                   ▼
-                                    DiscordDispatcher ──► planDispatch ──► MP (sendDm) ou salons Discord
+                                    DiscordDispatcher ──► NotificationPolicy + planDispatch ──► MP (sendDm) ou salons Discord
 Commandes slash ──► resolveScope ──► SubscriptionRepository / NewsRepository
 ```
 - `domain/` : logique pure, sans I/O (classification, normalisation, types). Facile à tester.
@@ -32,6 +32,10 @@ Commandes slash ──► resolveScope ──► SubscriptionRepository / NewsRe
 - **Scope** (`storage/subscriptionRepository.ts`) : chaque abonnement est un serveur (`guild:<id>`) ou un
   utilisateur en MP (`dm:<userId>`). `resolveScope` : serveur où le bot est installé → serveur, sinon → perso.
   `/mp` agit toujours sur le scope perso.
+- **Notifications** (`services/notificationPolicy.ts`, pur) : le dispatcher est appelé à chaque cycle et lit en base
+  les news en attente depuis `last_*_sent_at` (ou `paused_until`). La date n'avance qu'après un envoi réussi.
+  Réglages globaux par `.env` (`NOTIFY_*`), pause par utilisateur en base (`/pause`, `/reprendre`).
+- `EXCLUDED_TITLE_KEYWORDS` filtre à la collecte : les titres exclus n'entrent pas en base.
 - `discord/` : client, embeds, commandes. Dépendances injectées via `CommandContext`.
 
 ## Arborescence
@@ -43,8 +47,8 @@ src/
   domain/                   types, classifier, text (normalisation/regex), newsFactory
   sources/                  http, sentiment, rssSource, finnhub/massive/marketaux/alphaVantage, catalog
   storage/                  db (migrations), news/subscription/appState repositories
-  services/                 newsPoller, sourceScheduler, dispatcher
-  discord/                  client, embeds, dm (envoi MP), commands/{mp,indices,config,news,briefing,statut,aide}
+  services/                 newsPoller, sourceScheduler, dispatcher, notificationPolicy
+  discord/                  client, embeds, dm (envoi MP), commands/{mp,pause,indices,config,news,briefing,statut,aide}
 scripts/check-sources.ts    diagnostic réseau des sources
 tests/                      tests unitaires
 ```
@@ -77,4 +81,4 @@ docker compose up -d --build   # VPS
 ## Pistes d'évolution
 - Confirmation chiffrée des news pré-ouverture (contrat future NQ=F vs clôture de la veille).
 - Classification par LLM en complément de l'heuristique (biais, résumé FR des articles anglais).
-- Horaires de silence / digest quotidien planifié.
+- Digest quotidien planifié.

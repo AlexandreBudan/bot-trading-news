@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { NewsItem, RawNewsItem } from "../src/domain/types.js";
+import type { RawNewsItem } from "../src/domain/types.js";
 import { NewsPoller } from "../src/services/newsPoller.js";
 import { SourceScheduler } from "../src/services/sourceScheduler.js";
 import type { NewsSource } from "../src/sources/types.js";
@@ -16,7 +16,7 @@ const at = (minutes: number) => new Date(T0.getTime() + minutes * MIN);
 function setup() {
   const db = openDatabase(":memory:");
   const newsRepo = new NewsRepository(db);
-  const dispatched: NewsItem[][] = [];
+  const dispatched: Date[] = [];
   let rssItems: RawNewsItem[] = [];
   const raw = (title: string, url: string, extra: Partial<RawNewsItem> = {}): RawNewsItem => ({
     sourceId: "rss",
@@ -46,9 +46,9 @@ function setup() {
     scheduler,
     newsRepo,
     new AppStateRepository(db),
-    { dispatch: async (items) => void dispatched.push([...items]) },
+    { dispatch: async (now) => void dispatched.push(now) },
     createLogger("error"),
-    { intervalMs: 2 * MIN, maxAgeMs: 6 * 60 * MIN },
+    { intervalMs: 2 * MIN, maxAgeMs: 6 * 60 * MIN, excludedKeywords: ["cotation bourse"] },
   );
   return {
     poller,
@@ -75,6 +75,7 @@ describe("NewsPoller", () => {
       ctx.raw("Wall Street attendue en hausse", "https://a/1"),
       ctx.raw("Nasdaq futures slide as yields jump", "https://a/2", { publishedAt: at(1) }),
       ctx.raw("Nasdaq futures slide as yields jump", "https://b/autre-source", { publishedAt: at(1) }),
+      ctx.raw("AXA Cours Action CS, Cotation Bourse Euronext Paris", "https://a/bruit", { publishedAt: at(1) }),
       ctx.raw("Old news", "https://a/old", { publishedAt: new Date(T0.getTime() - 7 * 60 * MIN) }),
     ]);
     const fresh = await ctx.poller.tick(at(2));
@@ -85,6 +86,7 @@ describe("NewsPoller", () => {
     // 3. L'API horaire n'a été appelée qu'une fois ; la source en panne est en backoff
     await ctx.poller.tick(at(4));
     assert.equal(ctx.apiCalls(), 1);
+    assert.equal(ctx.dispatched.length, 2, "diffusion appelée même sans nouveauté");
     const broken = ctx.scheduler.statuses().find((status) => status.id === "broken");
     assert.ok(broken && broken.consecutiveFailures >= 1 && broken.lastError?.includes("ECONNREFUSED"));
 

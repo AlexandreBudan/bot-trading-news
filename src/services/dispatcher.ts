@@ -1,10 +1,12 @@
-import type { Client, EmbedBuilder, MessageCreateOptions } from "discord.js";
+import { MessageFlags, type Client, type EmbedBuilder, type MessageCreateOptions } from "discord.js";
 import { sendDm } from "../discord/dm.js";
 import { buildNewsEmbed, packEmbeds } from "../discord/embeds.js";
 import type { NewsItem } from "../domain/types.js";
-import type { SubscriptionRepository, SubscriptionSettings } from "../storage/subscriptionRepository.js";
+import type { NewsRepository } from "../storage/newsRepository.js";
+import { isPaused, type SubscriptionRepository, type SubscriptionSettings } from "../storage/subscriptionRepository.js";
 import { errorMessage, type Logger } from "../utils/logger.js";
 import type { NewsSink } from "./newsPoller.js";
+import { isDue, isQuietAt, limitItems, type NotificationPolicy } from "./notificationPolicy.js";
 
 /** Plan d'envoi d'un abonnement, calculé sans effet de bord (testable). */
 export interface DispatchPlan {
@@ -33,59 +35,90 @@ export function planDispatch(
 }
 
 const PRIORITY_HEADER = "🚨 **Alerte prioritaire**";
+const GENERAL_HEADER = "🗞️ **Infos marché**";
 
 /** Fonction d'envoi d'un message vers une destination (salon ou MP). */
 type Send = (message: MessageCreateOptions) => Promise<void>;
+
+type Stream = "priority" | "general";
 
 export class DiscordDispatcher implements NewsSink {
   constructor(
     private readonly client: Client,
     private readonly subscriptions: SubscriptionRepository,
+    private readonly newsRepo: NewsRepository,
+    private readonly policy: NotificationPolicy,
     private readonly logger: Logger,
   ) {}
 
-  async dispatch(items: readonly NewsItem[]): Promise<void> {
+  /** Les news restent en attente en base : rien n'est perdu ni renvoyé en double après un redémarrage. */
+  async dispatch(now: Date): Promise<void> {
+    if (isQuietAt(now, this.policy)) return;
     for (const settings of this.subscriptions.listActive()) {
-      try {
-        await this.dispatchTo(settings, items);
-      } catch (error) {
-        // Une destination en échec (permissions, MP fermés…) ne bloque pas les autres.
-        this.logger.warn("Envoi Discord impossible", { scope: settings.scope, error: errorMessage(error) });
+      if (isPaused(settings, now.getTime())) continue;
+      for (const stream of ["priority", "general"] as const) {
+        try {
+          await this.flush(stream, settings, now);
+        } catch (error) {
+          // Une destination en échec (permissions, MP fermés…) ne bloque pas les autres.
+          this.logger.warn("Envoi Discord impossible", { scope: settings.scope, stream, error: errorMessage(error) });
+        }
       }
     }
   }
 
-  private async dispatchTo(settings: SubscriptionSettings, items: readonly NewsItem[]): Promise<void> {
-    const priorityIds = new Set(this.subscriptions.getInstruments(settings.scope));
-    const plan = planDispatch(items, settings, priorityIds);
-    const toEmbeds = (list: readonly NewsItem[]) => list.map((item) => buildNewsEmbed(item, { priorityIds }));
+  private async flush(stream: Stream, settings: SubscriptionSettings, now: Date): Promise<void> {
+    const isPriority = stream === "priority";
+    const lastSentAt = isPriority ? settings.lastPrioritySentAt : settings.lastGeneralSentAt;
+    const markSent = () =>
+      this.subscriptions.updateSettings(
+        settings.scope,
+        isPriority ? { lastPrioritySentAt: now.getTime() } : { lastGeneralSentAt: now.getTime() },
+      );
 
-    // 1. MP : tout arrive dans la conversation privée, priorités en premier
+    // 1. Nouvel abonnement : on part de maintenant, sans envoyer l'historique
+    if (lastSentAt === null) {
+      markSent();
+      return;
+    }
+    if (!isDue(lastSentAt, isPriority ? this.policy.priorityIntervalMs : this.policy.generalIntervalMs, now)) return;
+
+    // 2. News en attente depuis le dernier envoi (ou la fin de la pause)
+    const pending = this.newsRepo.findFetchedBetween(Math.max(lastSentAt, settings.pausedUntil), now.getTime());
+    const priorityIds = new Set(this.subscriptions.getInstruments(settings.scope));
+    const { shown, hiddenCount } = limitItems(planDispatch(pending, settings, priorityIds)[stream], this.policy.maxPerSend);
+    if (shown.length === 0) return;
+
+    // 3. Envoi, puis validation : en cas d'échec, le cycle suivant réessaie
+    const send = await this.resolveSender(stream, settings);
+    if (!send) return;
+    const roleId = isPriority ? settings.alertRoleId : null;
+    const header = [
+      isPriority ? PRIORITY_HEADER : GENERAL_HEADER,
+      ...(roleId ? [`<@&${roleId}>`] : []),
+      ...(hiddenCount > 0 ? [`(+ ${hiddenCount} non affichée${hiddenCount > 1 ? "s" : ""}, voir \`/news\`)`] : []),
+    ].join(" ");
+    await sendBatches(send, shown.map((item) => buildNewsEmbed(item, { priorityIds })), {
+      header,
+      roleIds: roleId ? [roleId] : [],
+      silent: !isPriority && this.policy.generalSilent,
+    });
+    markSent();
+  }
+
+  /** @returns undefined si aucun salon n'est configuré pour ce flux. */
+  private async resolveSender(stream: Stream, settings: SubscriptionSettings): Promise<Send | undefined> {
     if (settings.scope.kind === "dm") {
       const userId = settings.scope.id;
-      const send: Send = async (message) => {
+      return async (message) => {
         const result = await sendDm(this.client, userId, message);
         if (!result.ok) throw new Error(result.reason);
       };
-      await sendBatches(send, toEmbeds(plan.priority), PRIORITY_HEADER);
-      await sendBatches(send, toEmbeds(plan.general));
-      return;
     }
-
-    // 2. Serveur : salon prioritaire (ou général en repli) + salon général
-    const priorityChannelId = settings.priorityChannelId ?? settings.generalChannelId;
-    if (priorityChannelId && plan.priority.length > 0) {
-      const role = settings.alertRoleId;
-      await sendBatches(
-        await this.channelSender(priorityChannelId),
-        toEmbeds(plan.priority),
-        role ? `${PRIORITY_HEADER} <@&${role}>` : PRIORITY_HEADER,
-        role ? [role] : [],
-      );
-    }
-    if (settings.generalChannelId && plan.general.length > 0) {
-      await sendBatches(await this.channelSender(settings.generalChannelId), toEmbeds(plan.general));
-    }
+    // Serveur : le salon général sert de repli pour les alertes prioritaires
+    const channelId =
+      stream === "priority" ? (settings.priorityChannelId ?? settings.generalChannelId) : settings.generalChannelId;
+    return channelId ? this.channelSender(channelId) : undefined;
   }
 
   private async channelSender(channelId: string): Promise<Send> {
@@ -97,14 +130,21 @@ export class DiscordDispatcher implements NewsSink {
   }
 }
 
-/** Découpe en messages conformes aux limites Discord ; l'en-tête n'est mis que sur le premier. */
-async function sendBatches(send: Send, embeds: EmbedBuilder[], header?: string, roleIds: string[] = []): Promise<void> {
+interface BatchOptions {
+  readonly header: string;
+  readonly roleIds: string[];
+  readonly silent: boolean;
+}
+
+/** Découpe en messages conformes aux limites Discord ; seul le premier porte l'en-tête et peut notifier. */
+async function sendBatches(send: Send, embeds: EmbedBuilder[], { header, roleIds, silent }: BatchOptions): Promise<void> {
   for (const [index, batch] of packEmbeds(embeds).entries()) {
-    const withHeader = index === 0 && header !== undefined;
+    const isFirst = index === 0;
     await send({
-      ...(withHeader ? { content: header } : {}),
+      ...(isFirst ? { content: header } : {}),
       embeds: batch,
-      allowedMentions: { roles: withHeader ? roleIds : [] },
+      allowedMentions: { roles: isFirst ? roleIds : [] },
+      ...(silent || !isFirst ? { flags: MessageFlags.SuppressNotifications } : {}),
     });
   }
 }

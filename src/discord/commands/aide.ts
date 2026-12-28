@@ -10,7 +10,10 @@ export const aideCommand: SlashCommand = {
     const embed = new EmbedBuilder().setTitle("📰 Bot Trading News — aide").addFields(
       {
         name: "1. Recevoir les news en MP",
-        value: "`/mp activer` · `/mp desactiver` · `/mp test`",
+        value: [
+          "`/pause` (option `heures`) · `/reprendre` — couper et remettre les notifications",
+          "`/mp activer` · `/mp desactiver` · `/mp test`",
+        ].join("\n"),
       },
       {
         name: "2. Choisir tes priorités",
